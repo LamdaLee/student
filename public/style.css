@@ -752,3 +752,84 @@ body.wide main {
 .audit .row {
   flex-wrap: wrap;
 }
+
+/* 반 구분: DM 파랑, AX 보라, 그 밖 초록, 반 없음 회색 */
+.ctag {
+  display: inline-block;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  vertical-align: 2px;
+  color: #fff;
+  background: #667085;
+}
+.ctag.c-dm {
+  background: #1f4ed8;
+}
+.ctag.c-ax {
+  background: #7c3aed;
+}
+.ctag.c-etc {
+  background: #0f766e;
+}
+.rcard.c-dm {
+  border-top: 4px solid #1f4ed8;
+}
+.rcard.c-ax {
+  border-top: 4px solid #7c3aed;
+}
+.rcard.c-etc {
+  border-top: 4px solid #0f766e;
+}
+.rcard.c-none {
+  border-top: 4px dashed #667085;
+}
+.cbox.c-dm {
+  border-left: 5px solid #1f4ed8;
+}
+.cbox.c-ax {
+  border-left: 5px solid #7c3aed;
+}
+.cbox.c-etc {
+  border-left: 5px solid #0f766e;
+}
+.cgroup {
+  grid-column: 1 / -1;
+  margin: 10px 0 0;
+  font-size: 16px;
+  color: var(--text);
+  border-bottom: 2px solid var(--line);
+  padding-bottom: 4px;
+}
+.cgroup.c-dm {
+  border-color: #1f4ed8;
+}
+.cgroup.c-ax {
+  border-color: #7c3aed;
+}
+.ctabs > .on.c-dm,
+.cpick > .on.c-dm {
+  background: #1f4ed8;
+  color: #fff;
+}
+.ctabs > .on.c-ax,
+.cpick > .on.c-ax {
+  background: #7c3aed;
+  color: #fff;
+}
+.ctabs > .on.c-etc,
+.cpick > .on.c-etc {
+  background: #0f766e;
+  color: #fff;
+}
+.cpick {
+  margin-bottom: 6px;
+}
+.cother {
+  margin-top: 0;
+}
+.btn .ctag {
+  margin: 0 2px;
+}

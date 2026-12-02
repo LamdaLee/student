@@ -239,10 +239,62 @@ export async function adminRoster(body, arg) {
   document.body.classList.add("pii", "wide");
   lastActive = Date.now();
   if (!acked()) return renderAck(body, () => adminRoster(body, arg));
-  const pages = { new: rosterNew, team2: rosterTeam2, import: rosterImport, audit: rosterAudit, purge: rosterPurge };
+  const pages = { new: rosterNew, team2: rosterTeam2, class: rosterClass, import: rosterImport, audit: rosterAudit, purge: rosterPurge };
   if (!arg) return rosterList(body);
   if (pages[arg]) return pages[arg](body);
   return rosterDetail(body, arg);
+}
+
+// ---------------- 반 구분 ----------------
+const BASE_CLASSES = ["DM", "AX"];
+const clsList = (extra = []) =>
+  [...new Set([...people.map((p) => p.cls).filter(Boolean), ...extra])].sort((a, b) => {
+    const ia = BASE_CLASSES.indexOf(a);
+    const ib = BASE_CLASSES.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || byKo(a, b);
+  });
+const clsKey = (c) => (c === "DM" ? "dm" : c === "AX" ? "ax" : c ? "etc" : "none");
+function clsTag(c) {
+  return ui.h("span", { class: `ctag c-${clsKey(c)}` }, c ? `${c}반` : "반 없음");
+}
+// 반 탭: [전체] DM 30 · AX 28 · (반 없음)
+function classTabs(current, onPick, { all = true } = {}) {
+  const { h } = ui;
+  const count = (c) => people.filter((p) => p.cls === c).length;
+  const items = [...(all ? [["", `전체 ${people.length}`]] : []), ...clsList().map((c) => [c, `${c}반 ${count(c)}`])];
+  if (people.some((p) => !p.cls)) items.push(["\u0000", `반 없음 ${count("")}`]);
+  return h(
+    "div",
+    { class: "seg ctabs", role: "tablist" },
+    items.map(([v, l]) =>
+      h("button", { type: "button", role: "tab", class: `${v === current ? "on " : ""}c-${clsKey(v === "\u0000" ? "" : v)}`, "aria-selected": String(v === current), onclick: () => onPick(v) }, l),
+    ),
+  );
+}
+const inClass = (p, c) => (c === "\u0000" ? !p.cls : !c || p.cls === c);
+// 반 고르기(가져오기·반 바꾸기): DM / AX / 지금 있는 반 + 직접 입력
+function classPicker(onChange) {
+  const { h } = ui;
+  let value = "";
+  const other = h("input", { maxlength: "10", placeholder: "직접 입력", "aria-label": "반 직접 입력", class: "cother" });
+  const wrap = h("div", { class: "seg cpick" });
+  const set = (v) => {
+    value = v.trim();
+    for (const b of wrap.querySelectorAll("button")) b.classList.toggle("on", b.dataset.v === value);
+    onChange(value);
+  };
+  for (const c of clsList(BASE_CLASSES)) wrap.append(h("button", { type: "button", "data-v": c, class: `c-${clsKey(c)}`, onclick: () => ((other.value = ""), set(c)) }, `${c}반`));
+  other.addEventListener("input", () => set(other.value));
+  return {
+    el: h("div", {}, wrap, other),
+    get value() {
+      return value;
+    },
+    reset() {
+      other.value = "";
+      set("");
+    },
+  };
 }
 
 // ---------------- 목록 ----------------
@@ -253,8 +305,8 @@ async function rosterList(body) {
   const changes = h("ul", { class: "changes" });
   const grid = h("div", { class: "rgrid" });
   const summary = h("p", { class: "muted small" });
+  const tabsBox = h("div", {});
   const q = h("input", { type: "search", placeholder: "이름·학번·팀·역할 검색", value: filters.q, "aria-label": "검색" });
-  const cls = h("select", { "aria-label": "반" });
   const team = h("select", { "aria-label": "팀" });
   const sort = h(
     "select",
@@ -262,56 +314,72 @@ async function rosterList(body) {
     [["name", "이름순"], ["sid", "학번순"], ["team1", "1차 팀별"], ["team2", "2차 팀별"]].map(([v, l]) => h("option", { value: v }, l)),
   );
   sort.value = filters.sort;
+  if (filters.cls && filters.cls !== "\u0000" && !people.some((p) => p.cls === filters.cls)) filters.cls = "";
 
+  // 팀 필터 값: "1|반|팀이름" (반이 * 이면 모든 반). 반마다 팀 이름이 같을 수 있어 반을 함께 둡니다.
   const fillSelects = () => {
-    const keep = [cls.value || filters.cls, team.value || filters.team];
-    const uniq = (k) => [...new Set(people.map((p) => p[k]).filter(Boolean))].sort(byKo);
-    cls.replaceChildren(h("option", { value: "" }, "전체 반"), uniq("cls").map((c) => h("option", { value: c }, c)));
+    const keep = team.value || filters.team;
+    const shown = people.filter((p) => inClass(p, filters.cls));
+    const pairs = (k) =>
+      [...new Map(shown.filter((p) => p[k]).map((p) => [`${p.cls}|${p[k]}`, [p.cls, p[k]]])).values()].sort((a, b) => byKo(a[0], b[0]) || byKo(a[1], b[1]));
+    const label = ([c, t]) => (filters.cls ? t : `${c || "반 없음"} · ${t}`);
     team.replaceChildren(
       h("option", { value: "" }, "전체 팀"),
-      h("optgroup", { label: "1차 팀" }, uniq("team1").map((t) => h("option", { value: `1:${t}` }, t))),
+      h("optgroup", { label: "1차 팀" }, pairs("team1").map((x) => h("option", { value: `1|${x[0]}|${x[1]}` }, label(x)))),
+      h("optgroup", { label: "2차 팀" }, pairs("team2").map((x) => h("option", { value: `2|${x[0]}|${x[1]}` }, label(x))), h("option", { value: "2|*|" }, "2차 팀 미정")),
+    );
+    team.value = keep;
+    if (team.value !== keep) team.value = "";
+  };
+  const drawTabs = () =>
+    tabsBox.replaceChildren(
+      classTabs(filters.cls, (c) => {
+        filters.cls = c;
+        team.value = "";
+        drawTabs();
+        fillSelects();
+        draw();
+      }),
+    );
+
+  const card = (p) =>
+    h(
+      "a",
+      { class: `rcard c-${clsKey(p.cls)}`, href: `#admin/roster/${encodeURIComponent(p.id)}` },
+      photoBox(p),
       h(
-        "optgroup",
-        { label: "2차 팀" },
-        uniq("team2").map((t) => h("option", { value: `2:${t}` }, t)),
-        h("option", { value: "2:" }, "2차 팀 미정"),
+        "div",
+        { class: "rmeta" },
+        h("div", { class: "rname" }, p.name, p.logCount ? h("span", { class: "tag wait" }, `상담 ${p.logCount}`) : null),
+        h("div", { class: "rsub" }, clsTag(p.cls), " ", p.sid || "학번 없음"),
+        h("div", { class: "rteams" }, h("span", { class: "t1" }, p.team1 || "1차 —"), h("span", { class: p.team2 ? "t2" : "t2 none" }, p.team2 || "2차 미정")),
+        p.duty || p.major ? h("div", { class: "rsub" }, [p.duty, p.major].filter(Boolean).join(" · ")) : null,
       ),
     );
-    [cls.value, team.value] = keep;
-  };
 
   const draw = () => {
-    Object.assign(filters, { q: q.value.trim(), cls: cls.value, team: team.value, sort: sort.value });
-    const [tk, tv] = filters.team ? [filters.team[0] === "1" ? "team1" : "team2", filters.team.slice(2)] : [];
-    const list = people
-      .filter((p) => !filters.cls || p.cls === filters.cls)
-      .filter((p) => !tk || p[tk] === tv)
+    Object.assign(filters, { q: q.value.trim(), team: team.value, sort: sort.value });
+    const [tn, tc, tv] = filters.team ? filters.team.split("|") : [];
+    const tk = tn === "1" ? "team1" : "team2";
+    const shown = people.filter((p) => inClass(p, filters.cls));
+    const list = shown
+      .filter((p) => !filters.team || ((tc === "*" || p.cls === tc) && (p[tk] || "") === tv))
       .filter((p) => !filters.q || [p.name, p.sid, p.team1, p.team2, p.duty, p.major, p.cls].join(" ").toLowerCase().includes(filters.q.toLowerCase()))
       .sort((a, b) => byKo(a[filters.sort] || "￿", b[filters.sort] || "￿") || byKo(a.name, b.name));
-    const noTeam2 = people.filter((p) => !p.team2).length;
-    summary.textContent = `${people.length}명${list.length !== people.length ? ` 중 ${list.length}명 표시` : ""} · 사진 ${people.filter((p) => p.hasPhoto).length}명 · 2차 팀 미정 ${noTeam2}명`;
+    summary.textContent = `${shown.length}명${list.length !== shown.length ? ` 중 ${list.length}명 표시` : ""} · 사진 ${shown.filter((p) => p.hasPhoto).length}명 · 2차 팀 미정 ${shown.filter((p) => !p.team2).length}명`;
+    // 전체 보기에서는 반별로 나눠 제목을 붙입니다.
+    const groups = filters.cls ? [[filters.cls, list]] : clsList().concat(people.some((p) => !p.cls) ? [""] : []).map((c) => [c, list.filter((p) => p.cls === c)]);
     grid.replaceChildren(
-      ...list.map((p) =>
-        h(
-          "a",
-          { class: "rcard", href: `#admin/roster/${encodeURIComponent(p.id)}` },
-          photoBox(p),
-          h(
-            "div",
-            { class: "rmeta" },
-            h("div", { class: "rname" }, p.name, p.logCount ? h("span", { class: "tag wait" }, `상담 ${p.logCount}`) : null),
-            h("div", { class: "rsub" }, [p.cls, p.sid].filter(Boolean).join(" · ")),
-            h("div", { class: "rteams" }, h("span", { class: "t1" }, p.team1 || "1차 —"), h("span", { class: p.team2 ? "t2" : "t2 none" }, p.team2 || "2차 미정")),
-            p.duty || p.major ? h("div", { class: "rsub" }, [p.duty, p.major].filter(Boolean).join(" · ")) : null,
-          ),
-        ),
-      ),
+      ...groups
+        .filter(([, l]) => l.length)
+        .flatMap(([c, l]) => [...(filters.cls ? [] : [h("h3", { class: `cgroup c-${clsKey(c)}` }, clsTag(c), ` ${l.length}명`)]), ...l.map(card)]),
     );
     if (!list.length)
       grid.append(h("p", { class: "muted" }, people.length ? "조건에 맞는 사람이 없습니다." : "아직 명단이 비어 있습니다. '가져오기'로 예전 명단 파일을 올리거나 '+ 등록'으로 한 명씩 추가하세요."));
   };
-  for (const el of [cls, team, sort]) el.addEventListener("change", draw);
+  for (const el of [team, sort]) el.addEventListener("change", draw);
   q.addEventListener("input", draw);
+  drawTabs();
   fillSelects();
   draw();
 
@@ -337,13 +405,15 @@ async function rosterList(body) {
     const notes = [];
     for (const p of people) {
       const old = before.get(p.id);
-      if (!old) notes.push(`${p.updatedBy}님이 ${p.name} 등록`);
-      else if (old.ver !== p.ver && p.updatedBy !== myName()) notes.push(`${p.updatedBy}님이 ${p.name} 정보 수정`);
+      if (!old) notes.push(`${p.updatedBy}님이 ${p.name}(${p.cls || "반 없음"}) 등록`);
+      else if (old.ver !== p.ver && p.updatedBy !== myName())
+        notes.push(old.cls !== p.cls ? `${p.updatedBy}님이 ${p.name} 반 변경 ${old.cls || "없음"} → ${p.cls || "없음"}` : `${p.updatedBy}님이 ${p.name}(${p.cls}) 정보 수정`);
       before.delete(p.id);
     }
-    for (const gone of before.values()) notes.push(`${gone.name} 삭제됨`);
+    for (const gone of before.values()) notes.push(`${gone.name}(${gone.cls}) 삭제됨`);
     for (const n of notes.slice(0, 5)) changes.prepend(h("li", {}, `🔄 ${stamp()} ${n}`));
     while (changes.children.length > 5) changes.lastChild.remove();
+    drawTabs();
     fillSelects();
     draw();
   });
@@ -355,13 +425,15 @@ async function rosterList(body) {
       h("h2", { class: "grow" }, "교육생 명단"),
       h("a", { class: "btn small primary", href: "#admin/roster/new" }, "+ 등록"),
       h("a", { class: "btn small", href: "#admin/roster/team2" }, "2차 팀 입력"),
+      h("a", { class: "btn small", href: "#admin/roster/class" }, "반 바꾸기"),
       h("a", { class: "btn small", href: "#admin/roster/import" }, "가져오기"),
       h("a", { class: "btn small", href: "#admin/roster/audit" }, "기록"),
     ),
     h("div", { class: "row" }, live),
     changes,
     h("details", { class: "card caution-card" }, h("summary", {}, "🔒 개인정보 주의사항"), cautionList()),
-    h("div", { class: "rtools" }, q, cls, team, sort),
+    tabsBox,
+    h("div", { class: "rtools" }, q, team, sort),
     summary,
     grid,
     h("p", { class: "center" }, h("a", { class: "link-btn danger-link", href: "#admin/roster/purge" }, "과정 종료 후 명단 전체 삭제")),
@@ -560,7 +632,7 @@ async function rosterDetail(body, id) {
   body.replaceChildren(
     crumbs(),
     banner,
-    h("section", { class: "card" }, h("h2", {}, title, " ", h("span", { class: "muted small" }, [p.cls, p.sid].filter(Boolean).join(" · "))), h("div", { class: "rdetail" }, photoCol, form)),
+    h("section", { class: `card cbox c-${clsKey(p.cls)}` }, h("h2", {}, clsTag(p.cls), " ", title, " ", h("span", { class: "muted small" }, p.sid)), h("div", { class: "rdetail" }, photoCol, form)),
     h("section", { class: "card" }, h("h2", {}, "상담 이력"), logForm, logs),
     delCard,
   );
@@ -588,7 +660,7 @@ async function rosterNew(body) {
   const { h, api, toast, action } = ui;
   if (!people.length) await loadPeople().catch(() => {});
   const inputs = Object.fromEntries(FIELDS.map(([k, l, max]) => [k, fieldInput(k, l, max, "")]));
-  inputs.cls.value = filters.cls || "DM";
+  inputs.cls.value = filters.cls && filters.cls !== "\u0000" ? filters.cls : "DM";
   body.replaceChildren(
     crumbs(),
     h(
@@ -609,18 +681,22 @@ async function rosterNew(body) {
         FIELDS.map(([k, l]) => h("label", { class: `field${MULTILINE.has(k) ? " wide" : ""}${k === "team2" ? " hl" : ""}` }, h("span", {}, l, k === "name" ? " *" : ""), inputs[k])),
       ),
       h("button", { class: "btn primary block" }, "등록"),
-      h("p", { class: "hint" }, "이름만 있으면 등록할 수 있고, 나머지는 나중에 채워도 됩니다. 같은 학번은 두 번 등록되지 않습니다."),
+      h("p", { class: "hint" }, "이름만 있으면 등록할 수 있고, 나머지는 나중에 채워도 됩니다. 반을 꼭 확인해 주세요. 같은 반에 같은 학번은 두 번 등록되지 않습니다."),
     ),
   );
   inputs.name.focus();
 }
 
-// ---------------- 2차 팀 한꺼번에 입력 ----------------
+// ---------------- 2차 팀 한꺼번에 입력 (반별) ----------------
 async function rosterTeam2(body) {
   const { h, api, toast, action } = ui;
   body.replaceChildren(crumbs(), ui.loading());
   await loadPeople();
+  const classes = clsList().concat(people.some((p) => !p.cls) ? ["\u0000"] : []);
+  if (!classes.includes(filters.cls)) filters.cls = classes[0] ?? "";
+  const cur = filters.cls;
   const rows = new Map(); // id → { input, orig, ver }
+  const edited = () => [...rows.values()].some((r) => r.input.value.trim() !== r.orig);
   const counts = h("div", { class: "row teamcounts" });
   const note = h("p", { class: "muted small" });
   const drawCounts = () => {
@@ -631,7 +707,10 @@ async function rosterTeam2(body) {
     }
     counts.replaceChildren(...[...m.entries()].sort((a, b) => byKo(a[0], b[0])).map(([t, n]) => h("span", { class: t === "미정" ? "tag wait" : "tag" }, `${t} ${n}명`)));
   };
-  const sorted = [...people].sort((a, b) => byKo(a.team1 || "￿", b.team1 || "￿") || byKo(a.name, b.name));
+  const mine = people.filter((p) => inClass(p, cur));
+  const sorted = [...mine].sort((a, b) => byKo(a.team1 || "￿", b.team1 || "￿") || byKo(a.name, b.name));
+  // 팀 이름 추천은 이 반에서 이미 쓴 2차 팀만
+  const dl = h("datalist", { id: "dl-team2-cls" }, [...new Set(mine.map((p) => p.team2).filter(Boolean))].sort(byKo).map((v) => h("option", { value: v })));
   const table = h(
     "table",
     { class: "t2table" },
@@ -640,7 +719,7 @@ async function rosterTeam2(body) {
       "tbody",
       {},
       sorted.map((p) => {
-        const input = h("input", { list: "dl-team2", maxlength: "30", value: p.team2, "aria-label": `${p.name} 2차 팀`, placeholder: "미정" });
+        const input = h("input", { list: "dl-team2-cls", maxlength: "30", value: p.team2, "aria-label": `${p.name} 2차 팀`, placeholder: "미정" });
         rows.set(p.id, { input, orig: p.team2, ver: p.ver, name: p.name });
         input.addEventListener("input", () => {
           input.classList.toggle("edited", input.value.trim() !== rows.get(p.id).orig);
@@ -659,18 +738,28 @@ async function rosterTeam2(body) {
     if (res.conflicts.length) alert(`다른 운영진이 먼저 바꾼 사람은 건너뛰었습니다: ${res.conflicts.join(", ")}\n화면을 새로 불러와 확인해 주세요.`);
     rosterTeam2(body);
   });
+  const label = cur === "\u0000" ? "반 없음" : `${cur}반`;
   body.replaceChildren(
     crumbs(),
+    classTabs(
+      cur,
+      (c) => {
+        if (edited() && !confirm("저장하지 않은 2차 팀 입력이 있습니다. 다른 반으로 가면 사라집니다. 계속할까요?")) return;
+        filters.cls = c;
+        rosterTeam2(body);
+      },
+      { all: false },
+    ),
     h(
       "section",
-      { class: "card" },
-      h("h2", {}, "2차 팀 입력"),
-      h("p", { class: "muted small" }, "2차 팀 이름을 적고 아래 '저장'을 누르세요. 이미 쓴 팀 이름은 입력할 때 목록에서 고를 수 있어요. 비워 두면 '미정'입니다."),
+      { class: `card cbox c-${clsKey(cur === "\u0000" ? "" : cur)}` },
+      h("h2", {}, clsTag(cur === "\u0000" ? "" : cur), ` 2차 팀 입력 `, h("span", { class: "muted small" }, `${mine.length}명`)),
+      h("p", { class: "muted small" }, `${label} 사람만 보입니다. 다른 반은 위 탭에서 고르세요. 2차 팀 이름을 적고 아래 '저장'을 누르세요. 비워 두면 '미정'입니다.`),
       counts,
-      datalists(),
-      table,
+      dl,
+      mine.length ? table : h("p", { class: "muted" }, "이 반에 등록된 사람이 없습니다."),
       note,
-      h("button", { class: "btn primary block", onclick: save }, "저장"),
+      h("button", { class: "btn primary block", onclick: save }, `${label} 2차 팀 저장`),
     ),
   );
   // 실시간: 내가 손대지 않은 줄은 다른 운영진이 바꾼 값으로 맞춥니다.
@@ -690,6 +779,94 @@ async function rosterTeam2(body) {
   });
 }
 
+// ---------------- 반 한꺼번에 바꾸기 ----------------
+async function rosterClass(body) {
+  const { h, api, toast, action } = ui;
+  body.replaceChildren(crumbs(), ui.loading());
+  await loadPeople();
+  let src = filters.cls;
+  const checks = new Map(); // id → checkbox
+  const listBox = h("div", {});
+  const selCount = h("span", { class: "muted small" });
+  const updateCount = () => (selCount.textContent = `${[...checks.values()].filter((c) => c.checked).length}명 선택`);
+  const picker = classPicker(() => {});
+  const draw = () => {
+    checks.clear();
+    const shown = people.filter((p) => inClass(p, src)).sort((a, b) => byKo(a.cls, b.cls) || byKo(a.team1 || "￿", b.team1 || "￿") || byKo(a.name, b.name));
+    // 1차 팀 단위로 한 번에 고르기
+    const teams = [...new Map(shown.map((p) => [`${p.cls}|${p.team1}`, p])).values()];
+    listBox.replaceChildren(
+      classTabs(src, (c) => ((src = c), draw())),
+      h(
+        "div",
+        { class: "row-btns" },
+        h("button", { type: "button", class: "btn small", onclick: () => (checks.forEach((c) => (c.checked = true)), updateCount()) }, "모두 선택"),
+        h("button", { type: "button", class: "btn small", onclick: () => (checks.forEach((c) => (c.checked = false)), updateCount()) }, "모두 해제"),
+        teams.map((t) =>
+          h(
+            "button",
+            {
+              type: "button",
+              class: "btn small",
+              onclick: () => {
+                for (const p of shown) if (p.cls === t.cls && p.team1 === t.team1) checks.get(p.id).checked = true;
+                updateCount();
+              },
+            },
+            `${src ? "" : `${t.cls || "반 없음"} · `}${t.team1 || "1차 팀 없음"} 선택`,
+          ),
+        ),
+      ),
+      h(
+        "ul",
+        { class: "list" },
+        shown.map((p) => {
+          const cb = h("input", { type: "checkbox", "aria-label": `${p.name} 선택`, onchange: updateCount });
+          checks.set(p.id, cb);
+          return h("li", {}, h("label", { class: "row check" }, cb, clsTag(p.cls), h("strong", {}, p.name), h("span", { class: "muted small grow" }, [p.sid, p.team1].filter(Boolean).join(" · "))));
+        }),
+      ),
+    );
+    updateCount();
+  };
+  draw();
+  body.replaceChildren(
+    crumbs(),
+    h(
+      "section",
+      { class: "card" },
+      h("h2", {}, "반 바꾸기"),
+      h("p", { class: "muted small" }, "AX반 사람이 DM반으로 들어갔을 때처럼 반이 잘못된 사람을 골라 한 번에 옮깁니다. 옮길 반에 같은 학번이 이미 있으면 건너뜁니다."),
+      listBox,
+    ),
+    h(
+      "section",
+      { class: "card" },
+      h("h2", {}, "어느 반으로 옮길까요?"),
+      picker.el,
+      h(
+        "button",
+        {
+          class: "btn primary block",
+          onclick: action(async () => {
+            const ids = [...checks.entries()].filter(([, c]) => c.checked).map(([id]) => id);
+            if (!ids.length) throw new Error("옮길 사람을 골라 주세요.");
+            if (!picker.value) throw new Error("옮길 반을 골라 주세요.");
+            if (!confirm(`${ids.length}명을 ${picker.value}반으로 옮길까요?`)) return;
+            const r = await api("/api/admin/roster-class", { ids, cls: picker.value });
+            toast(`${r.updated}명을 ${picker.value}반으로 옮겼습니다.`);
+            if (r.conflicts.length) alert(`${picker.value}반에 같은 학번이 있어 건너뛴 사람: ${r.conflicts.join(", ")}`);
+            await loadPeople();
+            draw();
+          }),
+        },
+        "선택한 사람 반 바꾸기",
+      ),
+      selCount,
+    ),
+  );
+}
+
 // ---------------- 예전 명단 파일 가져오기 ----------------
 // 파일은 이 브라우저 안에서만 읽습니다(화면에 붙이거나 실행하지 않고, 안의 JSON 만 꺼냄).
 function parseRosterFile(textContent) {
@@ -698,7 +875,7 @@ function parseRosterFile(textContent) {
   try {
     data = JSON.parse(m ? m[1] : textContent);
   } catch {
-    throw new Error("명단 파일에서 데이터를 찾지 못했습니다. 'DM 교육생 명단' HTML 파일인지 확인해 주세요.");
+    throw new Error("명단 파일에서 데이터를 찾지 못했습니다. 교육생 명단 HTML 파일인지 확인해 주세요.");
   }
   const list = Array.isArray(data) ? data : data?.people;
   if (!Array.isArray(list) || !list.length || !list.every((p) => p && typeof p.name === "string"))
@@ -710,37 +887,62 @@ async function rosterImport(body) {
   const { h, api, toast, action } = ui;
   await loadPeople().catch(() => {});
   const file = h("input", { type: "file", accept: ".html,.htm,.json,text/html,application/json", "aria-label": "명단 파일" });
-  const cls = h("input", { list: "dl-cls", value: "DM", maxlength: "10", "aria-label": "반" });
   const preview = h("div", {});
   const progress = h("p", { class: "muted" });
+  const fix = h("input", { type: "checkbox", checked: true });
   let list = null;
+  const picker = classPicker(() => drawPreview());
+  // 반과 파일을 둘 다 골라야 가져오기 버튼이 나옵니다.
+  function drawPreview() {
+    if (!list) return preview.replaceChildren();
+    const cls = picker.value;
+    const norm = (v) => String(v ?? "").trim();
+    const same = list.filter((s) => norm(s.sid) && people.some((p) => p.cls === cls && p.sid === norm(s.sid))).length;
+    const twins = list.filter((s) => norm(s.sid) && !people.some((p) => p.cls === cls && p.sid === norm(s.sid)) && people.some((p) => p.cls !== cls && p.sid === norm(s.sid) && p.name === norm(s.name)));
+    const twinCls = [...new Set(twins.map((s) => people.find((p) => p.sid === norm(s.sid) && p.name === norm(s.name)).cls || "반 없음"))].join(", ");
+    preview.replaceChildren(h("div", {},
+      h(
+        "ul",
+        { class: "hint" },
+        h("li", {}, `${list.length}명 · 사진 ${list.filter((p) => p.photo).length}장 · 상담 기록 ${list.reduce((n, p) => n + (Array.isArray(p.log) ? p.log.length : 0), 0)}건`),
+        h("li", {}, `팀: ${[...new Set(list.map((p) => p.team).filter(Boolean))].join(", ") || "없음"} → '1차 팀'으로 들어갑니다.`),
+        cls && same ? h("li", { class: "warn" }, `${cls}반에 이미 있는 학번 ${same}명은 건너뜁니다(기존 내용 유지).`) : null,
+      ),
+      cls && twins.length
+        ? h(
+            "div",
+            { class: "hint-box warn" },
+            h("p", {}, `이 파일의 ${twins.length}명이 학번·이름이 같은 채로 ${twinCls}반에 들어가 있습니다. 반을 잘못 골라 가져왔던 것 같아요.`),
+            h("label", { class: "check" }, fix, ` 그 ${twins.length}명을 ${cls}반으로 옮기기`),
+          )
+        : null,
+      cls
+        ? h("button", { class: "btn primary block", onclick: run }, `이 파일을 ${cls}반으로 가져오기`)
+        : h("p", { class: "warn" }, "↑ 위에서 이 파일이 어느 반 명단인지 먼저 골라 주세요."),
+    ));
+  }
   file.addEventListener(
     "change",
     action(async () => {
-      preview.replaceChildren();
       list = null;
+      preview.replaceChildren();
+      // 파일을 새로 고를 때마다 반도 다시 고르게 합니다(앞 파일의 반이 그대로 남는 실수 방지).
+      picker.reset();
       const f = file.files[0];
       if (!f) return;
       if (f.size > 30 * 1024 * 1024) throw new Error("파일이 너무 큽니다.");
       list = parseRosterFile(await f.text());
-      const have = new Set(people.map((p) => p.sid).filter(Boolean));
-      const skip = list.filter((p) => p.sid && have.has(String(p.sid).trim())).length;
-      preview.replaceChildren(
-        h(
-          "ul",
-          { class: "hint" },
-          h("li", {}, `${list.length}명 · 사진 ${list.filter((p) => p.photo).length}장 · 상담 기록 ${list.reduce((n, p) => n + (Array.isArray(p.log) ? p.log.length : 0), 0)}건`),
-          h("li", {}, `팀: ${[...new Set(list.map((p) => p.team).filter(Boolean))].join(", ") || "없음"} → '1차 팀'으로 들어갑니다.`),
-          skip ? h("li", { class: "warn" }, `이미 명단에 있는 학번 ${skip}명은 건너뜁니다(기존 내용 유지).`) : null,
-        ),
-        h("button", { class: "btn primary block", onclick: run }, `${list.length - skip}명 가져오기`),
-      );
+      drawPreview();
     }),
   );
   const run = action(async () => {
-    if (!list) return;
+    const cls = picker.value;
+    if (!list || !cls) return;
+    if (!confirm(`이 파일의 ${list.length}명을 ${cls}반으로 가져올까요?`)) return;
     let added = 0;
     let skipped = 0;
+    let moved = 0;
+    const other = [];
     const failed = [];
     for (const [i, src] of list.entries()) {
       progress.textContent = `가져오는 중… ${i + 1} / ${list.length}`;
@@ -748,7 +950,8 @@ async function rosterImport(body) {
         let ph = {};
         if (typeof src.photo === "string" && src.photo.startsWith("data:image/")) ph = await makePhotos(src.photo);
         const r = await api("/api/admin/roster-import", {
-          cls: cls.value,
+          cls,
+          fixClass: fix.checked,
           person: {
             sid: src.sid, name: src.name, team: src.team, team2: src.team2, birth: src.birth, phone: src.phone,
             role: src.role, snack: src.snack, major: src.major, story: src.story, note: src.note,
@@ -756,7 +959,9 @@ async function rosterImport(body) {
             ...ph,
           },
         });
-        if (r.skipped) skipped++;
+        if (r.classFixed) moved++;
+        else if (r.otherClass !== undefined) other.push(`${src.name}(${r.otherClass || "반 없음"})`);
+        else if (r.skipped) skipped++;
         else added++;
       } catch (err) {
         failed.push(`${src.name}: ${err.message}`);
@@ -764,18 +969,29 @@ async function rosterImport(body) {
     }
     list = null;
     file.value = "";
+    picker.reset();
     progress.textContent = "";
     preview.replaceChildren(
       h(
         "div",
         { class: "card soft" },
-        h("p", {}, h("strong", {}, `${added}명 추가`), skipped ? ` · ${skipped}명 건너뜀(이미 있음)` : "", failed.length ? ` · ${failed.length}명 실패` : ""),
+        h(
+          "p",
+          {},
+          clsTag(cls),
+          " ",
+          h("strong", {}, `${added}명 추가`),
+          moved ? ` · ${moved}명 이 반으로 옮김` : "",
+          skipped ? ` · ${skipped}명 건너뜀(이미 있음)` : "",
+          failed.length ? ` · ${failed.length}명 실패` : "",
+        ),
+        other.length ? h("p", { class: "warn small" }, `다른 반에 같은 사람이 있어 건너뜀: ${other.join(", ")}`) : null,
         failed.length ? h("ul", { class: "hint bad" }, failed.map((f) => h("li", {}, f))) : null,
         h("p", { class: "warn" }, "⚠ 이제 원본 HTML 파일을 지워 주세요: 내려받기 폴더, 카톡·메일 첨부, 바탕화면, 휴지통까지."),
         h("a", { class: "btn primary block", href: "#admin/roster" }, "명단 보기"),
       ),
     );
-    toast(`${added}명을 가져왔습니다.`);
+    toast(`${cls}반 ${added + moved}명을 반영했습니다.`);
   });
   body.replaceChildren(
     crumbs(),
@@ -783,11 +999,10 @@ async function rosterImport(body) {
       "section",
       { class: "card" },
       h("h2", {}, "예전 명단 파일 가져오기"),
-      h("p", { class: "muted small" }, "'Digital Marketing 교육생 명단' HTML 파일(또는 그 안의 JSON)을 고르세요. 파일은 이 브라우저에서 읽고, 한 사람씩 서버에 저장합니다. 같은 학번이 이미 있으면 건너뜁니다."),
+      h("p", { class: "muted small" }, "반마다 파일을 따로 가져옵니다. 파일은 이 브라우저에서 읽고, 한 사람씩 서버에 저장합니다. 같은 반에 같은 학번이 있으면 건너뜁니다."),
       h("p", { class: "muted small" }, "예전 파일에서 '파일로 저장'을 누르지 않은 변경이 있었다면, 그 파일을 열어 '파일로 저장'으로 최신 파일을 만든 뒤 가져오세요."),
-      datalists(),
-      h("label", { class: "field" }, h("span", {}, "반"), cls),
-      h("label", { class: "field" }, h("span", {}, "명단 파일"), file),
+      h("div", { class: "field" }, h("span", {}, "① 어느 반 명단인가요? (꼭 고르기)"), picker.el),
+      h("label", { class: "field" }, h("span", {}, "② 명단 파일"), file),
       preview,
       progress,
     ),
