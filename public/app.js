@@ -1,4 +1,5 @@
 // 대전 훈련생 포털 화면. 프레임워크 없이 DOM 을 직접 만듭니다(내용은 항상 textContent 로 넣음).
+import { adminRoster, rosterInit, rosterLeave } from "/roster.js";
 const $ = (sel) => document.querySelector(sel);
 const view = $("#view");
 
@@ -91,6 +92,7 @@ const isStaff = () => state.me?.member.role === "staff";
 
 // ---------------- 시작 ----------------
 async function boot() {
+  rosterInit({ h, api, toast, action, loading, fmtDateTime, state, rerender: () => render() });
   await loadMe();
   window.addEventListener("hashchange", render);
   // 알림을 눌렀을 때 서비스 워커가 보내는 이동 요청
@@ -109,6 +111,8 @@ async function loadMe() {
 }
 
 function render() {
+  // 교육생 명단(개인정보) 화면을 떠나면 실시간 갱신을 멈추고 사진을 메모리에서 지웁니다.
+  rosterLeave(!!state.me && location.hash.startsWith("#admin/roster"));
   const tabs = $("#tabs");
   $("#banner").replaceChildren();
   if (!state.me) {
@@ -676,7 +680,8 @@ async function renderAdmin([tab = "day", arg]) {
   if (!isStaff()) return renderHome();
   const tabs = [
     ["day", "현황"],
-    ["members", "명단"],
+    ["roster", "교육생"],
+    ["members", "계정"],
     ["settings", "설정"],
   ];
   const nav = h("div", { class: "seg" }, tabs.map(([k, l]) => h("a", { href: `#admin/${k}`, class: k === tab ? "on" : null }, l)));
@@ -687,7 +692,7 @@ async function renderAdmin([tab = "day", arg]) {
       ? h("a", { class: "hint-box block-link", href: "#admin/settings" }, "🔔 휴대폰 알림이 꺼져 있어요. 설정에서 '이 기기에서 알림 받기'를 눌러 주세요.")
       : null;
   page("운영 관리", nav, pushHint, body);
-  const fn = { day: adminDay, members: adminMembers, settings: adminSettings }[tab] || adminDay;
+  const fn = { day: adminDay, roster: adminRoster, members: adminMembers, settings: adminSettings }[tab] || adminDay;
   try {
     await fn(body, arg);
   } catch (err) {

@@ -407,6 +407,129 @@ for (const kind of ["sqlite", "postgres"]) {
       ]);
     });
 
+    test("교육생 명단: 운영진만, 목록에는 연락처 없이, 열람·수정은 기록", async () => {
+      t.lp.add("박운영", "admin2", "OTHER", { role: "admin" });
+      const staff2 = await t.login("admin2");
+      const trainee = await t.login("dm002", "new-password-1");
+      // 훈련생·비로그인은 볼 수 없다
+      assert.equal((await t.call("GET", "/api/admin/roster")).status, 401);
+      assert.equal((await t.call("GET", "/api/admin/roster", undefined, { cookie: trainee })).status, 403);
+      assert.equal((await t.call("POST", "/api/admin/roster", { name: "몰래" }, { cookie: trainee })).status, 403);
+
+      const created = await t.call(
+        "POST",
+        "/api/admin/roster",
+        { cls: "DM", sid: "JD0001", name: "이영희", team1: "1팀 좋다", birth: "01.02.03", phone: "010-1234-5678", duty: "리더" },
+        { cookie: staff },
+      );
+      assert.equal(created.status, 200);
+      const id = created.json.id;
+      assert.equal((await t.call("POST", "/api/admin/roster", { sid: "JD0001", name: "중복" }, { cookie: staff })).status, 409);
+      assert.equal((await t.call("POST", "/api/admin/roster", { name: "" }, { cookie: staff })).status, 400);
+      assert.equal((await t.call("POST", "/api/admin/roster", { name: "가", phone: "<script>" }, { cookie: staff })).status, 400);
+
+      // 목록에는 전화번호·생년월일이 없다
+      const list = await t.call("GET", "/api/admin/roster", undefined, { cookie: staff2 });
+      assert.equal(list.json.people.length, 1);
+      const row = list.json.people[0];
+      assert.equal(row.name, "이영희");
+      assert.equal(row.phone, undefined);
+      assert.equal(row.birth, undefined);
+      assert.equal(JSON.stringify(list.json).includes("5678"), false);
+
+      // 열어 보면 연락처가 보이고 열람 기록이 남는다(10분 안에 다시 열면 한 번만)
+      const detail = await t.call("GET", `/api/admin/roster/${id}`, undefined, { cookie: staff2 });
+      assert.equal(detail.json.person.phone, "010-1234-5678");
+      await t.call("GET", `/api/admin/roster/${id}`, undefined, { cookie: staff2 });
+      let audit = (await t.call("GET", "/api/admin/roster-audit", undefined, { cookie: staff })).json.entries;
+      assert.equal(audit.filter((e) => e.action === "열람" && e.by === "박운영").length, 1);
+      assert.equal((await t.call("GET", "/api/admin/roster-audit", undefined, { cookie: trainee })).status, 403);
+
+      // 같은 버전으로 두 사람이 고치면 나중 사람은 막힌다
+      const ver = detail.json.person.ver;
+      const u1 = await t.call("POST", `/api/admin/roster/${id}/update`, { ver, team2: "A팀", phone: "010-0000-1111" }, { cookie: staff });
+      assert.equal(u1.status, 200);
+      assert.equal(u1.json.ver, ver + 1);
+      const u2 = await t.call("POST", `/api/admin/roster/${id}/update`, { ver, note: "덮어쓰기" }, { cookie: staff2 });
+      assert.equal(u2.status, 409);
+      assert.match(u2.json.error, /김운영님이 먼저 수정/);
+      assert.equal((await t.call("POST", `/api/admin/roster/${id}/update`, { note: "x" }, { cookie: staff2 })).status, 400);
+      audit = (await t.call("GET", "/api/admin/roster-audit", undefined, { cookie: staff })).json.entries;
+      const edit = audit.find((e) => e.action === "수정");
+      assert.equal(edit.detail, "2차 팀, 전화번호");
+      // 기록에는 값이 남지 않는다
+      assert.equal(JSON.stringify(audit).includes("0000-1111"), false);
+      const after = (await t.call("GET", "/api/admin/roster", undefined, { cookie: staff2 })).json.people[0];
+      assert.equal(after.team2, "A팀");
+      assert.equal(after.updatedBy, "김운영");
+
+      // 2차 팀 한꺼번에 입력 (버전이 다르면 건너뛰고 알려 줌)
+      const b1 = await t.call("POST", "/api/admin/roster-team2", { items: [{ id, team2: "B팀", ver: after.ver }] }, { cookie: staff2 });
+      assert.deepEqual([b1.json.updated, b1.json.conflicts], [1, []]);
+      const b2 = await t.call("POST", "/api/admin/roster-team2", { items: [{ id, team2: "C팀", ver: after.ver }] }, { cookie: staff });
+      assert.deepEqual([b2.json.updated, b2.json.conflicts], [0, ["이영희"]]);
+
+      // 상담 기록
+      assert.equal((await t.call("POST", `/api/admin/roster/${id}/logs`, { day: "2026-11-09", body: "진로 상담" }, { cookie: staff })).status, 200);
+      const withLog = await t.call("GET", `/api/admin/roster/${id}`, undefined, { cookie: staff });
+      assert.equal(withLog.json.logs[0].body, "진로 상담");
+      assert.equal(withLog.json.logs[0].createdBy, "김운영");
+      const logId = withLog.json.logs[0].id;
+      assert.equal((await t.call("POST", `/api/admin/roster/${id}/logs/${logId}/delete`, {}, { cookie: staff })).status, 200);
+
+      // 사진은 JPEG 만, 크기 제한
+      const jpg = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString("base64")}`;
+      const png = `data:image/jpeg;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]).toString("base64")}`;
+      assert.equal((await t.call("POST", `/api/admin/roster/${id}/photo`, { photo: png, thumb: png }, { cookie: staff })).status, 400);
+      assert.equal((await t.call("POST", `/api/admin/roster/${id}/photo`, { photo: "javascript:alert(1)", thumb: jpg }, { cookie: staff })).status, 400);
+      const ph = await t.call("POST", `/api/admin/roster/${id}/photo`, { photo: jpg, thumb: jpg }, { cookie: staff });
+      assert.equal(ph.status, 200);
+      assert.equal(ph.json.photoVer, 1);
+      assert.equal((await t.call("GET", `/api/admin/roster/${id}/photo/thumb`, undefined, { cookie: staff2 })).json.photo, jpg);
+      assert.equal((await t.call("GET", `/api/admin/roster/${id}/photo/full`, undefined, { cookie: trainee })).status, 403);
+      const big = `data:image/jpeg;base64,${Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(500 * 1024)]).toString("base64")}`;
+      assert.equal((await t.call("POST", `/api/admin/roster/${id}/photo`, { photo: big, thumb: jpg }, { cookie: staff })).status, 413);
+
+      // 예전 명단 파일 가져오기: 같은 학번은 건너뜀
+      const imp = await t.call(
+        "POST",
+        "/api/admin/roster-import",
+        { cls: "DM", person: { sid: "JD0002", name: "최민수", team: "2팀 Neon", role: "기록자", birth: "02.03.04", phone: "010-2222-3333", photo: jpg, thumb: jpg, log: [{ d: "2026-11-01", t: "첫 상담" }] } },
+        { cookie: staff },
+      );
+      assert.equal(imp.status, 200);
+      const again = await t.call("POST", "/api/admin/roster-import", { cls: "DM", person: { sid: "JD0002", name: "최민수" } }, { cookie: staff });
+      assert.equal(again.json.skipped, true);
+      const imported = (await t.call("GET", `/api/admin/roster/${imp.json.id}`, undefined, { cookie: staff })).json;
+      assert.equal(imported.person.team1, "2팀 Neon");
+      assert.equal(imported.person.duty, "기록자");
+      assert.equal(imported.person.hasPhoto, true);
+      assert.equal(imported.logs.length, 1);
+
+      // 삭제는 이름을 입력해야 한다
+      assert.equal((await t.call("POST", `/api/admin/roster/${id}/delete`, { confirmName: "다른이름" }, { cookie: staff })).status, 400);
+      assert.equal((await t.call("POST", `/api/admin/roster/${id}/delete`, { confirmName: "이영희" }, { cookie: staff })).status, 200);
+      assert.equal((await t.call("GET", `/api/admin/roster/${id}`, undefined, { cookie: staff })).status, 404);
+
+      // 전체 파기
+      t.clock.t += 1000;
+      assert.equal((await t.call("POST", "/api/admin/roster-purge", { confirm: "삭제" }, { cookie: staff })).status, 400);
+      const purge = await t.call("POST", "/api/admin/roster-purge", { confirm: "전체 삭제" }, { cookie: staff });
+      assert.equal(purge.json.deleted, 1);
+      assert.equal((await t.call("GET", "/api/admin/roster", undefined, { cookie: staff })).json.people.length, 0);
+      assert.equal(Number((await t.db.get("SELECT COUNT(*) AS n FROM roster_logs")).n), 0);
+      audit = (await t.call("GET", "/api/admin/roster-audit", undefined, { cookie: staff })).json.entries;
+      assert.equal(audit[0].action, "전체 삭제");
+      t.clock.t = T0;
+    });
+
+    test("사진이 든 큰 요청은 로그인한 운영진만 보낼 수 있다", async () => {
+      const big = { photo: "x".repeat(200 * 1024) };
+      assert.equal((await t.call("POST", "/api/admin/roster/abc/photo", big)).status, 401);
+      // 다른 요청은 64KB 제한 그대로
+      assert.equal((await t.call("POST", "/api/posts", { title: "t", body: "x".repeat(70 * 1024) }, { cookie: staff })).status, 413);
+    });
+
     test("로그아웃하면 이 기기 쿠키만 끝난다", async () => {
       const r = await t.call("POST", "/api/auth/logout", {}, { cookie: dm });
       assert.match(r.setCookie, /Max-Age=0/);

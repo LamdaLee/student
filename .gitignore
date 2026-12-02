@@ -7,3 +7,7 @@ node_modules/
 !.env.example
 .vercel/
 .DS_Store
+# 교육생 명단(개인정보) 파일은 저장소에 올리지 않습니다.
+*명단*.html
+*명단*.json
+DM_*.html
