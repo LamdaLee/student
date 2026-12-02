@@ -424,7 +424,7 @@ for (const kind of ["sqlite", "postgres"]) {
       );
       assert.equal(created.status, 200);
       const id = created.json.id;
-      assert.equal((await t.call("POST", "/api/admin/roster", { sid: "JD0001", name: "중복" }, { cookie: staff })).status, 409);
+      assert.equal((await t.call("POST", "/api/admin/roster", { cls: "DM", sid: "JD0001", name: "중복" }, { cookie: staff })).status, 409);
       assert.equal((await t.call("POST", "/api/admin/roster", { name: "" }, { cookie: staff })).status, 400);
       assert.equal((await t.call("POST", "/api/admin/roster", { name: "가", phone: "<script>" }, { cookie: staff })).status, 400);
 
@@ -521,6 +521,37 @@ for (const kind of ["sqlite", "postgres"]) {
       audit = (await t.call("GET", "/api/admin/roster-audit", undefined, { cookie: staff })).json.entries;
       assert.equal(audit[0].action, "전체 삭제");
       t.clock.t = T0;
+    });
+
+    test("교육생 명단: 반 구분(DM·AX), 반을 잘못 고른 가져오기 바로잡기", async () => {
+      const imp = (cls, person, extra = {}) => t.call("POST", "/api/admin/roster-import", { cls, person, ...extra }, { cookie: staff });
+      assert.equal((await imp("", { sid: "JD0100", name: "가" })).status, 400); // 반은 꼭 고름
+      const a = await imp("DM", { sid: "JD0100", name: "가디엠" });
+      assert.ok(a.json.id);
+      // 다른 반에는 같은 학번이 있어도 다른 사람이면 등록된다
+      const b = await imp("AX", { sid: "JD0100", name: "나에이엑스" });
+      assert.ok(b.json.id);
+      // AX 사람을 실수로 DM 으로 가져온 경우: AX 로 다시 가져오면 알려 주고, fixClass 면 옮긴다
+      await imp("DM", { sid: "JD0200", name: "다에이엑스" });
+      const warn = await imp("AX", { sid: "JD0200", name: "다에이엑스" });
+      assert.deepEqual([warn.json.skipped, warn.json.otherClass], [true, "DM"]);
+      const fixed = await imp("AX", { sid: "JD0200", name: "다에이엑스" }, { fixClass: true });
+      assert.equal(fixed.json.classFixed, true);
+      let list = (await t.call("GET", "/api/admin/roster", undefined, { cookie: staff })).json.people;
+      assert.deepEqual(list.map((p) => `${p.cls}:${p.name}`).sort(), ["AX:나에이엑스", "AX:다에이엑스", "DM:가디엠"]);
+
+      // 반 한꺼번에 바꾸기: 그 반에 같은 학번이 있으면 건너뜀
+      const ga = list.find((p) => p.name === "가디엠");
+      const r = await t.call("POST", "/api/admin/roster-class", { ids: [ga.id], cls: "AX" }, { cookie: staff });
+      assert.deepEqual([r.json.updated, r.json.conflicts], [0, ["가디엠"]]);
+      const c = await t.call("POST", "/api/admin/roster", { cls: "DM", sid: "JD0300", name: "라" }, { cookie: staff });
+      const r2 = await t.call("POST", "/api/admin/roster-class", { ids: [c.json.id], cls: "AX" }, { cookie: staff });
+      assert.equal(r2.json.updated, 1);
+      assert.equal((await t.call("POST", "/api/admin/roster-class", { ids: [c.json.id], cls: "AX" }, { cookie: dm })).status, 403);
+      // 한 사람 수정에서 반을 바꿀 때도 같은 반·학번은 막힘
+      const det = (await t.call("GET", `/api/admin/roster/${b.json.id}`, undefined, { cookie: staff })).json.person;
+      assert.equal((await t.call("POST", `/api/admin/roster/${b.json.id}/update`, { ver: det.ver, cls: "DM" }, { cookie: staff })).status, 409);
+      await t.call("POST", "/api/admin/roster-purge", { confirm: "전체 삭제" }, { cookie: staff });
     });
 
     test("사진이 든 큰 요청은 로그인한 운영진만 보낼 수 있다", async () => {
